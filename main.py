@@ -81,6 +81,7 @@ KEYS = ("T", "pH", "F1", "F2", "F3")
 LOW  = np.array([20.0, 3.0, 0.0, 0.0, 0.0])
 HIGH = np.array([60.0, 9.5, 2.0, 2.0, 2.0])
 FELIX_Y, FELIX_COST = 14.0, 15000.0
+RHO_EQUIV = 2.2   # measured bench/pilot ratio, for pilot-equivalent trajectories
 
 # indices
 iT, ipH, iF1, iF2, iF3 = 0, 1, 2, 3, 4
@@ -139,12 +140,16 @@ def run_campaign(client, seed, budget=FELIX_COST, verbose=True):
     total = 0.0
     u = np.full(5, 0.5)                      # start every axis at its midpoint
     n_bench = 0
+    best_equiv = 0.0                         # best pilot-equivalent yield so far
+    traj = []                                # (cumulative_cost, best_pilot_equiv)
 
     def bench(vec):                          # one bench experiment (guarded)
-        nonlocal total, n_bench
+        nonlocal total, n_bench, best_equiv
         if total + COST["bench"] > budget - COST["pilot"] + 1e-9:
             raise BudgetExhausted("bench budget reserved for pilot")
         y, c = _run(client, "bench", vec); total += c; n_bench += 1
+        best_equiv = max(best_equiv, y / RHO_EQUIV)   # map bench to pilot units
+        traj.append((total, best_equiv))
         return y
 
     def scan(idx, lo, hi, n, refine=False):
@@ -188,6 +193,7 @@ def run_campaign(client, seed, budget=FELIX_COST, verbose=True):
         # 5) confirm the optimized recipe on PILOT (the reported result)
         y, c = _run(client, "pilot", u); total += c
         Xp.append(u.copy()); Yp.append(y)
+        best_equiv = max(best_equiv, y); traj.append((total, best_equiv))
         if verbose:
             print(f"    pilot confirm Y={y:7.3f}  (total {total:.0f})")
 
@@ -197,6 +203,7 @@ def run_campaign(client, seed, budget=FELIX_COST, verbose=True):
             try:
                 y, c = _run(client, "pilot", u); total += c
                 Xp.append(u.copy()); Yp.append(y)
+                best_equiv = max(best_equiv, y); traj.append((total, best_equiv))
             except BudgetExhausted:
                 pass
 
@@ -204,9 +211,9 @@ def run_campaign(client, seed, budget=FELIX_COST, verbose=True):
         i = int(np.argmax(Yp))
         return {"seed": int(seed), "best_pilot_Y": float(Yp[i]),
                 "total_cost": float(total), "n_pilot": len(Yp), "n_bench": n_bench,
-                "best_recipe": full_recipe(Xp[i])}
+                "best_recipe": full_recipe(Xp[i]), "trajectory": traj}
     return {"seed": int(seed), "best_pilot_Y": float("nan"), "total_cost": float(total),
-            "n_pilot": 0, "n_bench": n_bench, "best_recipe": None}
+            "n_pilot": 0, "n_bench": n_bench, "best_recipe": None, "trajectory": traj}
 
 
 # ============================== offline synthetic (matched to the diagnostic) =
